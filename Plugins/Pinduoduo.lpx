@@ -1,0 +1,27 @@
+#!name = 拼多多打卡（自动获取 CK）
+#!desc = 移植自 ZenmoFeiShi/Qx 的拼多多百亿补贴每日打卡：打开拼多多 App 进入百亿补贴会员打卡页一次，插件自动捕获并更新登录凭证；每天 08:18 自动查询并打卡，通知积分与连续打卡天数。遇到抽奖日只提醒不自动抽奖。需开启 MITM 并信任 Loon 证书。
+#!author = TG@ZenMoFiShi / imthnio
+#!homepage = https://github.com/imthnio/loon-pdddk
+#!icon = https://raw.githubusercontent.com/imthnio/loon-pdddk/main/App-Icons/pinduoduo.png
+#!loon_version = 3.5.1(983)
+#!date = 2026-12-20
+#!tag = 拼多多, 百亿补贴, 自动打卡, 签到
+#!type = normal
+
+[Rule]
+# 这些域名若走 HTTP/3（QUIC/UDP 443），Loon 无法解密；拒绝 UDP 443 让请求回落到 TCP，MITM 才能捕获 CK
+AND,((DOMAIN,m.pinduoduo.net),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+AND,((DOMAIN,api.pinduoduo.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+AND,((DOMAIN,mobile.yangkeduo.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+
+[Script]
+# 拼多多 App / H5 请求：仅读取请求头，不读取也不修改请求体
+request if ${url} ~= /^https:\/\/m\.pinduoduo\.net\//i then script("https://raw.githubusercontent.com/imthnio/loon-pdddk/main/Scripts/pdddk.js") with tag="拼多多 CK 捕获 · m.pinduoduo.net", timeout=20
+request if ${url} ~= /^https:\/\/api\.pinduoduo\.com\/api\//i then script("https://raw.githubusercontent.com/imthnio/loon-pdddk/main/Scripts/pdddk.js") with tag="拼多多 CK 捕获 · api.pinduoduo.com", timeout=20
+request if ${url} ~= /^https:\/\/mobile\.yangkeduo\.com\//i then script("https://raw.githubusercontent.com/imthnio/loon-pdddk/main/Scripts/pdddk.js") with tag="拼多多 CK 捕获 · mobile.yangkeduo.com", timeout=20
+
+# 每天 08:18（设备本地时区）执行；与上游 Quantumult X 的 task_local 时间一致
+cron "18 8 * * *" then script("https://raw.githubusercontent.com/imthnio/loon-pdddk/main/Scripts/pdddk.js") with enable=true, tag="拼多多打卡 · 每日 08:18", timeout=120
+
+[Mitm]
+hostname = m.pinduoduo.net, api.pinduoduo.com, mobile.yangkeduo.com

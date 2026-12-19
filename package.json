@@ -1,0 +1,12 @@
+{
+  "name": "loon-pdddk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "拼多多百亿补贴每日打卡的 Loon 插件与脚本（移植自 ZenmoFeiShi/Qx）",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
