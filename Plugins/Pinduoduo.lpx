@@ -2,7 +2,7 @@
 #!desc = 移植自 ZenmoFeiShi/Qx 的拼多多百亿补贴每日打卡：打开拼多多 App 进入百亿补贴会员打卡页一次，插件自动捕获并更新登录凭证；每天 08:18 自动查询并打卡，通知积分与连续打卡天数。遇到抽奖日只提醒不自动抽奖。需开启 MITM 并信任 Loon 证书。
 #!author = TG@ZenMoFiShi / imthnio
 #!homepage = https://github.com/imthnio/loon-pdddk
-#!icon = https://raw.githubusercontent.com/imthnio/loon-pdddk/main/App-Icons/pinduoduo.png
+#!icon = https://raw.githubusercontent.com/imthnio/loon-pdddk/main/App-Icons/pinduoduo-official.png
 #!loon_version = 3.5.1(983)
 #!date = 2026-12-20
 #!tag = 拼多多, 百亿补贴, 自动打卡, 签到

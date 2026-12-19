@@ -84,7 +84,7 @@ m.pinduoduo.net, api.pinduoduo.com, mobile.yangkeduo.com
 | --- | --- |
 | `Plugins/Pinduoduo.lpx` | Loon 插件：MITM、CK 捕获脚本规则、每日定时任务、UDP 443 回落规则 |
 | `Scripts/pdddk.js` | 适配 Loon 运行时的打卡脚本 |
-| `App-Icons/pinduoduo.png` | 插件图标（256×256） |
+| `App-Icons/pinduoduo-official.png` | 拼多多官方 App 图标（256×256）；`pinduoduo.png` 保留为同一图标的兼容别名 |
 | `tests/pdddk.test.js` | Loon 运行时模拟测试：CK 捕获、token 更新、已打卡、成功打卡、抽奖日、风控、鉴权失败、网络失败等 |
 | `tests/plugin.test.js` | 插件元数据、MITM 域名、调度、URL 正则与残留 QX API 检查 |
 
@@ -98,6 +98,15 @@ node --test tests/*.test.js
 ```
 
 测试使用本地 mock 的 Loon `$persistentStore`、`$httpClient.post`、`$notification.post`、`$done` 与 `$request`，不会访问拼多多或发送通知。
+
+## 图标
+
+插件图标取自拼多多官方 App「拼多多 - 多多买菜，百亿补贴」的 App Store 图标，仅用于标识对应 App：
+
+- App Store：[拼多多 - 多多买菜，百亿补贴](https://apps.apple.com/cn/app/id1044283059)
+- Bundle ID：`com.xunmeng.pinduoduo`
+- 开发者：Shanghai Xunmeng Information Technology Co., Ltd.
+- 图标版权归拼多多所有；本仓库只做了圆角透明处理与 `256×256` 缩放。
 
 ## 数据与来源
 
