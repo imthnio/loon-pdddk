@@ -100,6 +100,8 @@ function pddMergeCookies(dst, src) {
 }
 
 function pddNum(val, fallback) {
+    if (val === null || val === undefined || typeof val === "boolean") return fallback;
+    if (typeof val === "string" && val.trim() === "") return fallback;
     const n = Number(val);
     return isFinite(n) ? n : fallback;
 }
@@ -120,6 +122,7 @@ function pddCaptureRequest(req) {
 
     const hdrToken = pddHeader(headers, "accesstoken").trim();
     const web = st.cookies || {};
+    const cookieToken = !isApiHost ? String(cookieMap.PDDAccessToken || "").trim() : "";
 
     if (hdrToken) {
         if (hdrToken !== oldToken) {
@@ -128,6 +131,9 @@ function pddCaptureRequest(req) {
             st.cookies.PDDAccessToken = hdrToken;
             dirty = true;
         }
+    } else if (cookieToken && cookieToken !== oldToken) {
+        st.token = cookieToken;
+        dirty = true;
     } else if (!oldToken && web.PDDAccessToken) {
         st.token = web.PDDAccessToken;
         dirty = true;
@@ -165,8 +171,12 @@ function pddCaptureRequest(req) {
     const tokenChanged = !!(st.token && st.token !== oldToken);
     if (dirty) {
         st.updatedAt = Date.now();
-        pddSave(st);
+        const saved = pddSave(st);
         if (tokenChanged) {
+            if (!saved) {
+                pddNotify("CK 保存失败", "登录凭证已捕获，但写入 Loon 本地存储失败，请重试");
+                return;
+            }
             pddLog("CK 已" + (oldToken ? "更新" : "获取") + "，Cookie 项数=" + Object.keys(st.cookies || {}).length + "，anti-token=" + (st.antiToken ? "有" : "无"));
             if (!oldToken) {
                 pddNotify("CK 获取成功", "登录凭证已自动保存，每日自动打卡");
@@ -331,23 +341,17 @@ async function pddCron() {
 
     if (before.state === "signed") {
         pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡");
-        st.lastRunDate = pddToday();
-        st.lastResult = "signed";
-        pddSave(st);
+        pddSaveRunResult(st, "signed");
         return;
     }
     if (before.state === "draw") {
         pddNotify("今日为打卡抽奖日", "已跳过，不自动抽奖" + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
-        st.lastRunDate = pddToday();
-        st.lastResult = "draw";
-        pddSave(st);
+        pddSaveRunResult(st, "draw");
         return;
     }
     if (before.state !== "can") {
         pddNotify("今日暂不可打卡", (before.hasSignModule ? "未找到可打卡状态" : "页面未返回打卡模块") + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
-        st.lastRunDate = pddToday();
-        st.lastResult = "unknown";
-        pddSave(st);
+        pddSaveRunResult(st, "unknown");
         return;
     }
 
@@ -369,6 +373,7 @@ async function pddCron() {
         const code = pddRespCode(signRes.json);
         if (/已打卡|已签到|已签|重复/.test(msg)) {
             pddNotify("今日已打卡", (pddSummary(before) ? pddSummary(before) + "\n" : "") + msg);
+            pddSaveRunResult(st, "signed");
             return;
         }
         pddNotify(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
@@ -396,15 +401,20 @@ async function pddCron() {
     }
     if (after.days !== null && after.days !== undefined) lines.push("连续打卡：" + after.days + " 天");
     pddNotify("拼多多打卡成功", lines.join("\n") || "打卡完成");
-
-    st.lastRunDate = pddToday();
-    st.lastResult = "signed";
-    pddSave(st);
+    pddSaveRunResult(st, "signed");
 }
 
 function pddToday() {
     const d = new Date();
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+function pddSaveRunResult(snapshot, result) {
+    const fresh = pddLoad();
+    const base = (fresh && (fresh.token || fresh.uid || fresh.uin || fresh.cookies || fresh.apiCookies)) ? fresh : snapshot;
+    base.lastRunDate = pddToday();
+    base.lastResult = result;
+    return pddSave(base);
 }
 
 const pddIsRequest = typeof $request !== "undefined" && $request !== null;

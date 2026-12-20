@@ -82,6 +82,7 @@ function runPdddk(options = {}) {
         return storage.has(key) ? storage.get(key) : null;
       },
       write(value, key) {
+        if (options.failWrites) return false;
         if (value === undefined || value === null) storage.delete(key);
         else storage.set(key, String(value));
         return true;
@@ -100,7 +101,7 @@ function runPdddk(options = {}) {
         requests.push(clone(opts));
         let result;
         try {
-          result = options.handler ? options.handler(clone(opts), requests.length) : { status: 500, body: '' };
+          result = options.handler ? options.handler(clone(opts), requests.length, { storage }) : { status: 500, body: '' };
         } catch (error) {
           result = { error: error && error.message ? error.message : String(error) };
         }
@@ -429,4 +430,121 @@ test('duplicate manual_sign response is treated as already signed', async () => 
   assert.equal(run.requests.length, 2);
   assert.equal(run.notifications[0].subtitle, '今日已打卡');
   assert.equal(run.notifications[0].content, '积分：100\n连续打卡：4 天\n今日已打卡，请勿重复操作');
+  const state = stateOf(run);
+  assert.equal(state.lastResult, 'signed');
+  assert.equal(state.lastRunDate, localToday());
+});
+
+test('refreshes the token from a new web Cookie header when AccessToken is absent', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    request: {
+      url: WEB_URL,
+      headers: {
+        Cookie: 'pdd_user_id=123456; pdd_user_uin=uin-1; PDDAccessToken=token-cookie-new; api_uid=web-api-uid',
+        'Anti-Token': ANTI,
+        'User-Agent': BASE_STATE.ua,
+      },
+    },
+    label: 'cookie-only token refresh',
+  });
+
+  await run.done;
+  const state = stateOf(run);
+  assert.equal(state.token, 'token-cookie-new');
+  assert.equal(state.cookies.PDDAccessToken, 'token-cookie-new');
+  assert.equal(state.cookies.pdd_user_id, '123456');
+  assert.equal(run.notifications[0].subtitle, 'CK 已更新');
+});
+
+test('ignores PDDAccessToken cookies from the API host', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    request: {
+      url: 'https://api.pinduoduo.com/api/neptune/random?pdduid=0',
+      headers: {
+        Cookie: 'PDDAccessToken=api-token-should-not-win; api_uid=api-only',
+        'Anti-Token': ANTI,
+      },
+    },
+    label: 'api host cookie token ignored',
+  });
+
+  await run.done;
+  const state = stateOf(run);
+  assert.equal(state.token, BASE_STATE.token);
+  assert.equal(state.cookies.PDDAccessToken, BASE_STATE.cookies.PDDAccessToken);
+  assert.equal(state.apiCookies.PDDAccessToken, 'api-token-should-not-win');
+  assert.equal(run.notifications.length, 0);
+});
+
+test('null or empty sign-in fields are not treated as a signable day', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: () => jsonResult({
+      success: true,
+      result: {
+        point: 100,
+        signIn: {
+          signBtnStatus: null,
+          signInStatus: '',
+          sevenSignItemList: [{ todayItem: true, status: null }],
+        },
+      },
+    }),
+    label: 'malformed sign-in fields',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.notifications[0].subtitle, '今日暂不可打卡');
+  assert.equal(run.doneCalls, 1);
+});
+
+test('reports a storage failure instead of claiming the CK was saved', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    failWrites: true,
+    request: {
+      url: WEB_URL,
+      headers: {
+        Cookie: 'pdd_user_id=123456; pdd_user_uin=uin-1; PDDAccessToken=token-new; api_uid=web-api-uid',
+        AccessToken: 'token-new',
+        'Anti-Token': ANTI,
+      },
+    },
+    label: 'capture write failure',
+  });
+
+  await run.done;
+  assert.equal(run.doneCalls, 1);
+  assert.deepEqual(run.notifications, [{
+    title: '拼多多打卡',
+    subtitle: 'CK 保存失败',
+    content: '登录凭证已捕获，但写入 Loon 本地存储失败，请重试',
+  }]);
+});
+
+test('cron keeps credentials captured while the run is in flight', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: (opts, index, api) => {
+      assert.equal(index, 1);
+      const fresh = JSON.parse(api.storage.get(STATE_KEY));
+      fresh.token = 'token-captured-midrun';
+      fresh.cookies.PDDAccessToken = 'token-captured-midrun';
+      fresh.updatedAt = 1800000000000;
+      api.storage.set(STATE_KEY, JSON.stringify(fresh));
+      return jsonResult(indexPayload({ point: 88, days: 5, btn: 1, status: 1 }));
+    },
+    label: 'concurrent capture during cron',
+  });
+
+  await run.done;
+  const state = stateOf(run);
+  assert.equal(state.token, 'token-captured-midrun');
+  assert.equal(state.cookies.PDDAccessToken, 'token-captured-midrun');
+  assert.equal(state.lastResult, 'signed');
+  assert.equal(state.lastRunDate, localToday());
+  assert.equal(run.notifications[0].subtitle, '今日已打卡');
 });
