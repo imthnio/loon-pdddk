@@ -43,7 +43,7 @@ m.pinduoduo.net, api.pinduoduo.com, mobile.yangkeduo.com
 3. Loon 发出通知 **「拼多多打卡 → CK 获取成功」**，表示凭证已保存到 Loon 本机持久存储。
 4. 每天 08:18（设备本地时区）自动运行。首次运行若提示 **CK 已失效 / CK 不完整**，回到第 2 步重新进入页面捕获即可。
 
-> 在 Loon →「日志」里搜索 `[拼多多打卡]` 可以看到运行记录；脚本只记录 token 长度和 Cookie 项数，不输出 token 明文。
+> 在 Loon →「日志」里搜索 `[拼多多打卡]` 可以看到运行记录；日志只记录 token 长度、Cookie 项数、接口 HTTP 状态和截断的响应片段，不输出保存在本地的 token 明文。
 > 如果收不到通知，请在 iOS「设置 → 通知 → Loon」中允许通知，并确认 Loon 内的通知开关已开启。
 
 ## 工作方式
@@ -87,6 +87,8 @@ m.pinduoduo.net, api.pinduoduo.com, mobile.yangkeduo.com
 | `App-Icons/pinduoduo-official.png` | 拼多多官方 App 图标（256×256）；`pinduoduo.png` 保留为同一图标的兼容别名 |
 | `tests/pdddk.test.js` | Loon 运行时模拟测试：CK 捕获、token 更新、已打卡、成功打卡、抽奖日、风控、鉴权失败、网络失败等 |
 | `tests/plugin.test.js` | 插件元数据、MITM 域名、调度、URL 正则与残留 QX API 检查 |
+| `package.json` | 测试命令 `npm test` 与 Node.js 版本要求（无第三方依赖） |
+| `.gitignore` | 忽略 `.DS_Store`、`node_modules/` 与 `npm-debug.log*` |
 
 ## 本地验证
 
@@ -110,6 +112,7 @@ node --test tests/*.test.js
 
 ## 数据与来源
 
-- 脚本只会在本机 Loon 持久存储中保存拼多多登录凭证，并在定时运行时向拼多多官方接口 `m.pinduoduo.net` / `api.pinduoduo.com` 发请求；不向任何第三方服务器发送数据。
+- 脚本只会在本机 Loon 持久存储中保存拼多多登录凭证；定时运行时只向拼多多官方接口 `m.pinduoduo.net` 发请求，对 `api.pinduoduo.com` / `mobile.yangkeduo.com` 仅读取请求头；不向任何第三方服务器发送数据。
 - 上游脚本：`ZenmoFeiShi/Qx` 的 [`pdddk.js`](https://github.com/ZenmoFeiShi/Qx/blob/main/pdddk.js)，commit [`2d74749ffced46f25196dafe82f0568abadff48f`](https://github.com/ZenmoFeiShi/Qx/commit/2d74749ffced46f25196dafe82f0568abadff48f)，版本 `1.0.0`（2026-12-19），原作者 `TG@ZenMoFiShi`。
 - Loon 适配：`imthnio`，2026-12-20。上游代码版权归原作者所有。
+- 上游在 2026-12-21 已更新到 `1.2.0`（新增消费券点亮任务）；本插件仍基于 `1.0.0` 移植，只回移了 ETag 透传、显式 POST 等接口兼容性修复，未包含点亮任务。

@@ -33,7 +33,7 @@ function pddLoad() {
     try {
         const raw = $persistentStore.read(PDD_STATE_KEY);
         const obj = JSON.parse(raw || "{}");
-        return obj && typeof obj === "object" ? obj : {};
+        return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
     } catch (e) {
         return {};
     }
@@ -106,6 +106,25 @@ function pddNum(val, fallback) {
     return isFinite(n) ? n : fallback;
 }
 
+function pddIsObject(val) {
+    return !!val && typeof val === "object" && !Array.isArray(val);
+}
+
+function pddHttpOk(res) {
+    const status = pddNum(res && res.status, 0);
+    return status >= 200 && status < 300;
+}
+
+// A usable API payload: HTTP 2xx, a JSON object, not an explicit failure, and either
+// success:true or a result/data object (tolerates 2xx envelopes without the success flag).
+function pddRespOk(res) {
+    if (!pddHttpOk(res) || !pddIsObject(res.json)) return false;
+    const json = res.json;
+    if (json.success === false) return false;
+    if (json.success === true) return true;
+    return pddIsObject(json.result) || pddIsObject(json.data);
+}
+
 function pddCaptureRequest(req) {
     const url = String((req && req.url) || "");
     const headers = (req && req.headers) || {};
@@ -119,6 +138,15 @@ function pddCaptureRequest(req) {
 
     const cookieMap = pddParseCookie(pddHeader(headers, "cookie"));
     if (Object.keys(cookieMap).length && pddMergeCookies(st[bucketName], cookieMap)) dirty = true;
+
+    // Some API edges hand out a request ETag (header or ETag cookie); forward it on later calls.
+    const ckEtag = cookieMap.ETag || cookieMap.etag || "";
+    const hdrEtag = pddHeader(headers, "etag").trim();
+    const etag = hdrEtag || ckEtag;
+    if (etag && etag !== st.etag) {
+        st.etag = etag;
+        dirty = true;
+    }
 
     const hdrToken = pddHeader(headers, "accesstoken").trim();
     const web = st.cookies || {};
@@ -195,6 +223,10 @@ function pddBuildCookie(st) {
     return pddCookieLine(map);
 }
 
+function pddEtagOf(st) {
+    return st.etag || (st.cookies && (st.cookies.ETag || st.cookies.etag)) || "";
+}
+
 function pddPost(st, path, payload) {
     const url = PDD_API_BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "pdduid=" + encodeURIComponent(st.uid || "0");
     const headers = {
@@ -208,12 +240,16 @@ function pddPost(st, path, payload) {
         "p-mode": "1"
     };
     if (st.antiToken) headers["anti-token"] = st.antiToken;
+    const etag = pddEtagOf(st);
+    if (etag) headers["ETag"] = etag;
     const opts = {
         url: url,
+        method: "POST",
         headers: headers,
         body: JSON.stringify(payload || {}),
         timeout: 20000,
-        "auto-redirect": true,
+        // Never replay credentials to wherever a redirect points; a 3xx is treated as failure below.
+        "auto-redirect": false,
         "auto-cookie": false
     };
     return new Promise((resolve, reject) => {
@@ -325,18 +361,20 @@ async function pddCron() {
     }
     pddLog("index HTTP=" + indexRes.status + " body=" + String(indexRes.body || "").slice(0, 200));
 
-    if (pddIsAuthFail(indexRes.json)) {
+    const indexJson = pddIsObject(indexRes.json) ? indexRes.json : null;
+    if (pddIsAuthFail(indexJson)) {
         pddNotify("拼多多 CK 已失效", "请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
         return;
     }
-    if (!indexRes.json || indexRes.json.success === false) {
-        const msg = pddRespMsg(indexRes.json) || ("HTTP " + indexRes.status);
-        const code = pddRespCode(indexRes.json);
-        pddNotify(pddIsRisk(indexRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
+    if (!pddRespOk(indexRes)) {
+        const fallback = !pddHttpOk(indexRes) ? "HTTP " + indexRes.status : (indexJson && indexJson.success === false ? "接口返回失败" : "响应格式异常");
+        const msg = pddRespMsg(indexJson) || fallback;
+        const code = pddRespCode(indexJson);
+        pddNotify(pddIsRisk(indexJson) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
         return;
     }
 
-    const before = pddAnalyzeIndex(indexRes.json);
+    const before = pddAnalyzeIndex(indexJson);
     pddLog("状态=" + before.state + "，btn=" + before.btn + "，今日status=" + before.status + "，积分=" + before.point + "，连续=" + before.days);
 
     if (before.state === "signed") {
@@ -364,30 +402,32 @@ async function pddCron() {
     }
     pddLog("manual_sign HTTP=" + signRes.status + " body=" + String(signRes.body || "").slice(0, 200));
 
-    if (pddIsAuthFail(signRes.json)) {
+    const signJson = pddIsObject(signRes.json) ? signRes.json : null;
+    if (pddIsAuthFail(signJson)) {
         pddNotify("拼多多 CK 已失效", "请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
         return;
     }
-    if (!signRes.json || signRes.json.success === false) {
-        const msg = pddRespMsg(signRes.json) || ("HTTP " + signRes.status);
-        const code = pddRespCode(signRes.json);
+    if (!pddRespOk(signRes)) {
+        const fallback = !pddHttpOk(signRes) ? "HTTP " + signRes.status : (signJson && signJson.success === false ? "接口返回失败" : "响应格式异常");
+        const msg = pddRespMsg(signJson) || fallback;
+        const code = pddRespCode(signJson);
         if (/已打卡|已签到|已签|重复/.test(msg)) {
             pddNotify("今日已打卡", (pddSummary(before) ? pddSummary(before) + "\n" : "") + msg);
             pddSaveRunResult(st, "signed");
             return;
         }
-        pddNotify(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
+        pddNotify(pddIsRisk(signJson) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
         return;
     }
 
-    const signResult = (signRes.json && (signRes.json.result || {})) || {};
-    const toast = String(signResult.toast || signRes.json.toast || "").trim();
+    const signResult = pddIsObject(signJson.result) ? signJson.result : {};
+    const toast = String(signResult.toast || signJson.toast || "").trim();
 
     await pddSleep(1000);
     let after = before;
     try {
         const again = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true });
-        if (again.json && again.json.success !== false && !pddIsAuthFail(again.json)) after = pddAnalyzeIndex(again.json);
+        if (pddRespOk(again) && !pddIsAuthFail(again.json)) after = pddAnalyzeIndex(again.json);
     } catch (e) {
         pddLog("复查失败：" + pddError(e));
     }

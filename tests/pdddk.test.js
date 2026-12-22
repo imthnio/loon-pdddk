@@ -297,6 +297,8 @@ test('already-signed day reports points without posting manual_sign', async () =
   assert.equal(req.url, API_URL + '/brand-burberry/bybt_point/index?pdduid=123456');
   assert.equal(req.timeout, 20000);
   assert.equal(req['auto-cookie'], false);
+  assert.equal(req['auto-redirect'], false);
+  assert.equal(req.method, 'POST');
   assert.equal(req.headers['anti-token'], ANTI);
   assert.equal(req.headers['p-mode'], '1');
   assert.equal(req.headers.Origin, 'https://m.pinduoduo.net');
@@ -547,4 +549,206 @@ test('cron keeps credentials captured while the run is in flight', async () => {
   assert.equal(state.lastResult, 'signed');
   assert.equal(state.lastRunDate, localToday());
   assert.equal(run.notifications[0].subtitle, '今日已打卡');
+});
+
+test('HTTP error page from index is reported as a failure, not as a signable state', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: () => ({ status: 502, body: '<html>Bad Gateway</html>' }),
+    label: 'index http error',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 1);
+  assert.deepEqual(run.notifications, [{
+    title: '拼多多打卡',
+    subtitle: '打卡失败',
+    content: 'HTTP 502',
+  }]);
+  assert.equal(stateOf(run).lastResult, undefined);
+  assert.equal(run.doneCalls, 1);
+});
+
+test('non-object JSON from index is rejected instead of being treated as an unknown state', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: () => jsonResult([]),
+    label: 'index non-object json',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.notifications[0].subtitle, '打卡失败');
+  assert.equal(run.notifications[0].content, '响应格式异常');
+});
+
+test('manual_sign empty response object is never reported as a successful check-in', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: opts => {
+      if (opts.url.includes('/bybt_point/index')) {
+        return jsonResult(indexPayload({ point: 100, days: 4, btn: 0, status: 0 }));
+      }
+      return jsonResult({});
+    },
+    label: 'manual_sign ambiguous response',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 2);
+  assert.deepEqual(run.notifications, [{
+    title: '拼多多打卡',
+    subtitle: '打卡失败',
+    content: '响应格式异常',
+  }]);
+  assert.equal(stateOf(run).lastResult, undefined);
+  assert.equal(run.doneCalls, 1);
+});
+
+test('manual_sign envelope without the success flag is accepted when it carries a result object', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: opts => {
+      if (opts.url.includes('/bybt_point/index')) {
+        return jsonResult(indexPayload({ point: 100, days: 4, btn: 0, status: 0 }));
+      }
+      return jsonResult({ error_code: 0, result: { toast: '打卡成功' } });
+    },
+    label: 'manual_sign result-only envelope',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 3);
+  assert.equal(run.notifications[0].subtitle, '拼多多打卡成功');
+  assert.match(run.notifications[0].content, /^打卡成功/);
+  assert.equal(stateOf(run).lastResult, 'signed');
+});
+
+test('manual_sign HTTP 500 JSON error is reported with its code and message', async () => {
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: opts => {
+      if (opts.url.includes('/bybt_point/index')) {
+        return jsonResult(indexPayload({ point: 100, days: 4, btn: 0, status: 0 }));
+      }
+      return { status: 500, body: JSON.stringify({ success: false, error_code: 50001, error_msg: '系统繁忙，请稍后再试' }) };
+    },
+    label: 'manual_sign http 500',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 2);
+  assert.deepEqual(run.notifications, [{
+    title: '拼多多打卡',
+    subtitle: '打卡失败',
+    content: '错误码：50001\n系统繁忙，请稍后再试',
+  }]);
+  assert.equal(stateOf(run).lastResult, undefined);
+});
+
+test('failed post-sign refresh keeps the pre-sign summary instead of claiming unverified points', async () => {
+  let indexCalls = 0;
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    handler: opts => {
+      if (opts.url.includes('/bybt_point/index')) {
+        indexCalls += 1;
+        return indexCalls === 1
+          ? jsonResult(indexPayload({ point: 100, days: 4, btn: 0, status: 0 }))
+          : { status: 503, body: '<html>Service Unavailable</html>' };
+      }
+      return jsonResult({ success: true, result: { toast: '打卡成功' } });
+    },
+    label: 'refresh failure after sign',
+  });
+
+  await run.done;
+  assert.equal(run.requests.length, 3);
+  assert.deepEqual(run.notifications, [{
+    title: '拼多多打卡',
+    subtitle: '拼多多打卡成功',
+    content: '打卡成功\n积分：100\n连续打卡：4 天',
+  }]);
+  assert.equal(stateOf(run).lastResult, 'signed');
+});
+
+test('captures ETag from the request header or cookie and forwards it on API calls', async () => {
+  const fromHeader = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    request: {
+      url: WEB_URL,
+      headers: {
+        Cookie: 'pdd_user_id=123456; pdd_user_uin=uin-1; PDDAccessToken=token-old; api_uid=web-api-uid',
+        'Anti-Token': ANTI,
+        ETag: 'header-etag-1',
+      },
+    },
+    label: 'etag header capture',
+  });
+  await fromHeader.done;
+  assert.equal(stateOf(fromHeader).etag, 'header-etag-1');
+
+  const fromCookie = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(BASE_STATE) },
+    request: {
+      url: WEB_URL,
+      headers: {
+        Cookie: 'pdd_user_id=123456; pdd_user_uin=uin-1; PDDAccessToken=token-old; ETag=cookie-etag-1',
+        'Anti-Token': ANTI,
+      },
+    },
+    label: 'etag cookie capture',
+  });
+  await fromCookie.done;
+  assert.equal(stateOf(fromCookie).etag, 'cookie-etag-1');
+
+  const withEtag = JSON.parse(JSON.stringify(BASE_STATE));
+  withEtag.etag = 'header-etag-2';
+  const cron = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(withEtag) },
+    handler: () => jsonResult(indexPayload({ point: 88, days: 5, btn: 1, status: 1 })),
+    label: 'etag forwarded',
+  });
+  await cron.done;
+  assert.equal(cron.requests[0].headers.ETag, 'header-etag-2');
+});
+
+test('falls back to a legacy ETag cookie stored in state when no top-level etag exists', async () => {
+  const legacy = JSON.parse(JSON.stringify(BASE_STATE));
+  legacy.cookies.ETag = 'legacy-cookie-etag';
+  const run = runPdddk({
+    initialStorage: { [STATE_KEY]: JSON.stringify(legacy) },
+    handler: () => jsonResult(indexPayload({ point: 88, days: 5, btn: 1, status: 1 })),
+    label: 'legacy etag cookie',
+  });
+
+  await run.done;
+  assert.equal(run.requests[0].headers.ETag, 'legacy-cookie-etag');
+});
+
+test('corrupted non-object storage is ignored and can be rebuilt by a later capture', async () => {
+  const cron = runPdddk({
+    initialStorage: { [STATE_KEY]: '[]' },
+    label: 'array state cron',
+  });
+  await cron.done;
+  assert.equal(cron.requests.length, 0);
+  assert.equal(cron.notifications[0].subtitle, '未获取到 CK');
+
+  const capture = runPdddk({
+    initialStorage: { [STATE_KEY]: '[1,2,3]' },
+    request: {
+      url: WEB_URL,
+      headers: {
+        Cookie: 'pdd_user_id=123456; PDDAccessToken=token-fresh; pdd_user_uin=uin-1',
+        'Anti-Token': ANTI,
+      },
+    },
+    label: 'array state capture',
+  });
+  await capture.done;
+  const state = stateOf(capture);
+  assert.equal(Array.isArray(state), false);
+  assert.equal(state.token, 'token-fresh');
+  assert.equal(state.uid, '123456');
 });
